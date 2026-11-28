@@ -100,6 +100,48 @@ function getOpenAIPresetManager() {
     catch (e) { try { return c.getPresetManager(); } catch (e2) { return null; } }
 }
 
+// 解析预设的 prompt_order，生成 identifier -> 是否开启 映射表
+function buildPresetEnabledMap(presetObj, activeOrder) {
+    let order = Array.isArray(activeOrder) ? activeOrder : null;
+    if (!order && presetObj && Array.isArray(presetObj.prompt_order) && presetObj.prompt_order.length) {
+        const list = presetObj.prompt_order;
+        const pick = list.find(x => x && Number(x.character_id) === 100001 && Array.isArray(x.order))
+            || list.find(x => x && Number(x.character_id) === 100000 && Array.isArray(x.order))
+            || list.slice().reverse().find(x => x && Array.isArray(x.order));
+        if (pick) order = pick.order;
+    }
+    if (!order || !order.length) return null;
+    const map = new Map();
+    for (const entry of order) {
+        if (entry && entry.identifier != null) map.set(entry.identifier, Boolean(entry.enabled));
+    }
+    return map.size ? map : null;
+}
+
+async function getCurrentPresetEnabledMap() {
+    const c = ctx();
+    const oai = c.chatCompletionSettings || (typeof window !== 'undefined' && window.oai_settings) || c.oai_settings;
+    try {
+        const mod = await import('/scripts/openai.js');
+        const pm = mod && mod.promptManager;
+        if (pm && typeof pm.getPromptOrderForCharacter === 'function') {
+            const order = pm.getPromptOrderForCharacter(pm.activeCharacter);
+            const map = buildPresetEnabledMap(oai, order);
+            if (map) return map;
+        }
+    } catch (e) { /* ignore */ }
+    return buildPresetEnabledMap(oai, null);
+}
+
+function isPresetPromptDisabled(p, enabledMap) {
+    if (!p) return false;
+    if (enabledMap && p.identifier != null) {
+        if (enabledMap.has(p.identifier)) return !enabledMap.get(p.identifier);
+        return true;
+    }
+    return p.enabled === false;
+}
+
 // 全部预设的条目（只读，不切换预设）
 function getAllPresetItems() {
     const pm = getOpenAIPresetManager();
@@ -113,12 +155,14 @@ function getAllPresetItems() {
     for (const name of names) {
         let preset;
         try { preset = pm.getCompletionPresetByName(name); } catch (e) { preset = null; }
+        const enabledMap = buildPresetEnabledMap(preset, null);
         const prompts = (preset && Array.isArray(preset.prompts)) ? preset.prompts : [];
         for (const p of prompts) {
             if (!p || p.marker || !p.content) continue;
             out.push({
                 title: `${name} · ${p.name || p.identifier || '(未命名条目)'}`,
                 content: `${p.content}`,
+                disabled: isPresetPromptDisabled(p, enabledMap),
                 jump: { type: 'presetAll', preset: name, identifier: p.identifier, name: p.name, isCurrent: name === cur },
             });
         }
@@ -162,7 +206,7 @@ async function getWorldInfoEntriesForBook(name) {
             const e = entries[uid];
             const keys = [].concat(e.key || [], e.keysecondary || []);
             const title = e.comment || (keys.length ? keys.join(', ') : `#${uid}`);
-            out.push({ title: `${name} · ${title}`, content: `${e.content || ''}`, keysText: keys.filter(Boolean).join(', '), jump: { type: 'wi', book: name, uid } });
+            out.push({ title: `${name} · ${title}`, content: `${e.content || ''}`, keysText: keys.filter(Boolean).join(', '), disabled: Boolean(e.disable), jump: { type: 'wi', book: name, uid } });
         }
     } catch (err) {
         console.warn(`[${EXT_ID}] 世界书读取失败: ${name}`, err);
@@ -242,7 +286,7 @@ async function getCharBoundWorldItems(ch) {
                     const e = entries[uid];
                     const keys = [].concat(e.key || [], e.keysecondary || []);
                     const title = e.comment || (keys.length ? keys.join(', ') : `#${uid}`);
-                    out.push({ title: `${name} · ${title}`, content: `${e.content || ''}`, keysText: keys.filter(Boolean).join(', '), jump: { type: 'wi', book: name, uid } });
+                    out.push({ title: `${name} · ${title}`, content: `${e.content || ''}`, keysText: keys.filter(Boolean).join(', '), disabled: Boolean(e.disable), jump: { type: 'wi', book: name, uid } });
                 }
             } catch (e) { console.warn(`[${EXT_ID}] 角色世界书读取失败: ${name}`, e); }
         }
@@ -255,7 +299,7 @@ async function getCharBoundWorldItems(ch) {
             if (!e) continue;
             const keys = [].concat(e.keys || e.key || []);
             const title = e.comment || (keys.length ? keys.join(', ') : '(内嵌条目)');
-            out.push({ title: `内嵌 · ${title}`, content: `${e.content || ''}`, keysText: keys.filter(Boolean).join(', ') });
+            out.push({ title: `内嵌 · ${title}`, content: `${e.content || ''}`, keysText: keys.filter(Boolean).join(', '), disabled: Boolean(e.disable || e.enabled === false) });
         }
     }
     return out;
@@ -764,7 +808,7 @@ function scan(items, query, opts) {
         if (count > 0) {
             total += count;
             const jump = item.jump ? (useSt ? { ...item.jump, stFold: true } : item.jump) : undefined;
-            results.push({ title: item.title, count, snippets, jump, chatGroup: item.chatGroup });
+            results.push({ title: item.title, count, snippets, jump, chatGroup: item.chatGroup, disabled: Boolean(item.disabled) });
         }
     }
     results.sort((a, b) => b.count - a.count);
@@ -778,6 +822,7 @@ async function runSearch(query, scopes, opts, onProgress) {
         .map(it => ({
             title: it.title,
             content: it.keysText,
+            disabled: Boolean(it.disabled),
             jump: it.jump ? { ...it.jump, focusKey: true } : undefined,
         }));
 
@@ -795,14 +840,25 @@ async function runSearch(query, scopes, opts, onProgress) {
     }
 
     if (scopes.preset) {
+        const presetEnabledMap = await getCurrentPresetEnabledMap();
         const allPrompts = getPresetPrompts().map((p, i) => ({ p, i })).filter(({ p }) => p && !p.marker);
         const items = allPrompts
             .filter(({ p }) => p.content)
-            .map(({ p, i }) => ({ title: p.name || p.identifier || '(未命名条目)', content: `${p.content}`, jump: { type: 'preset', identifier: p.identifier, name: p.name, idx: i } }));
+            .map(({ p, i }) => ({
+                title: p.name || p.identifier || '(未命名条目)',
+                content: `${p.content}`,
+                disabled: isPresetPromptDisabled(p, presetEnabledMap),
+                jump: { type: 'preset', identifier: p.identifier, name: p.name, idx: i },
+            }));
         groups.push({ label: '当前预设', icon: 'fa-sliders', cat: 'preset', ...scan(items, query, opts) });
         const nameItems = allPrompts
             .filter(({ p }) => p.name)
-            .map(({ p, i }) => ({ title: `${p.name}`, content: `${p.name}`, jump: { type: 'preset', identifier: p.identifier, name: p.name, idx: i } }));
+            .map(({ p, i }) => ({
+                title: `${p.name}`,
+                content: `${p.name}`,
+                disabled: isPresetPromptDisabled(p, presetEnabledMap),
+                jump: { type: 'preset', identifier: p.identifier, name: p.name, idx: i },
+            }));
         groups.push({ label: '当前预设 · 条目名', icon: 'fa-tag', cat: 'presetName', ...scan(nameItems, query, opts) });
     }
     const regexGroups = await regexStore.collect(scopes);
@@ -858,12 +914,14 @@ async function runSearch(query, scopes, opts, onProgress) {
             for (const presetName of names) {
                 let preset;
                 try { preset = pm.getCompletionPresetByName(presetName); } catch (e) { preset = null; }
+                const enabledMap = buildPresetEnabledMap(preset, null);
                 const prompts = (preset && Array.isArray(preset.prompts)) ? preset.prompts : [];
                 for (const p of prompts) {
                     if (!p || p.marker || !p.name) continue;
                     nameItems.push({
                         title: `${presetName} · ${p.name}`,
                         content: `${p.name}`,
+                        disabled: isPresetPromptDisabled(p, enabledMap),
                         jump: { type: 'presetAll', preset: presetName, identifier: p.identifier, name: p.name, isCurrent: presetName === cur },
                     });
                 }
@@ -909,8 +967,8 @@ const PANEL_HTML = `
   <input type="text" class="kws-input" placeholder="输入关键词，例如：女性向" />
   <div class="kwsearch-history"></div>
   <div class="kwsearch-scopes">
-    <label><input type="checkbox" data-scope="preset" checked> 当前预设</label>
-    <label><input type="checkbox" data-scope="world" checked> 世界书</label>
+    <label><input type="checkbox" data-scope="preset"> 当前预设</label>
+    <label><input type="checkbox" data-scope="world"> 世界书</label>
     <label><input type="checkbox" data-scope="worldOne"> 指定世界书</label>
     <label><input type="checkbox" data-scope="char"> 当前角色卡</label>
     <label><input type="checkbox" data-scope="chat"> 当前聊天</label>
@@ -941,7 +999,7 @@ const PANEL_HTML = `
       <span class="kwcf-title"><i class="fa-solid fa-tags"></i> 聊天筛选</span>
       <div class="kwcf-checks">
         <label><input type="checkbox" class="kws-chat-user" checked> 用户发言</label>
-        <label title="取消勾选后同时匹配简体与繁体"><input type="checkbox" class="kws-chat-st" checked> 区分简繁体</label>
+        <label title="取消勾选后同时匹配简体与繁体"><input type="checkbox" class="kws-chat-st"> 区分简繁体</label>
         <label title="同时搜索每楼层的其他 Swipe 备选回复"><input type="checkbox" class="kws-chat-swipes"> 包含Swipe</label>
       </div>
     </div>
@@ -1090,9 +1148,18 @@ function renderResults(panel, groups, query) {
             attr = ` data-jump="${jumps.length}" title="点击跳转到该位置"`;
             jumps.push(r.jump);
         }
+        let titleHtml = esc(dispTitle);
+        if (r.disabled) {
+            if (r.jump && r.jump.type === 'presetAll' && dispTitle.includes(' · ')) {
+                const sepIdx = dispTitle.indexOf(' · ');
+                titleHtml = `${esc(dispTitle.slice(0, sepIdx + 3))}<del class="kwsearch-title-off" title="该条目未开启">${esc(dispTitle.slice(sepIdx + 3))}</del>`;
+            } else {
+                titleHtml = `<del class="kwsearch-title-off" title="该条目未开启">${esc(dispTitle)}</del>`;
+            }
+        }
         let itemHtml = `<div class="kwsearch-item${r.jump ? ' kwsearch-clickable' : ''}"${attr}>
           <div class="kwsearch-item-head">
-            <span class="kwsearch-title">${esc(dispTitle)}${r.jump ? ' <i class="fa-solid fa-arrow-right-to-bracket kwsearch-jump-icon"></i>' : ''}</span>
+            <span class="kwsearch-title">${titleHtml}${r.jump ? ' <i class="fa-solid fa-arrow-right-to-bracket kwsearch-jump-icon"></i>' : ''}</span>
             <span class="kwsearch-count">×${r.count}</span>
           </div>`;
         for (const s of r.snippets) {
@@ -1645,6 +1712,8 @@ async function doSearch(panel) {
     const scopes = {};
     panel.querySelectorAll('[data-scope]').forEach(cb => { scopes[cb.dataset.scope] = cb.checked; });
     scopes.worldOneBook = panel.querySelector('.kws-world-pick') ? panel.querySelector('.kws-world-pick').value : '';
+    const hasAnyScope = Object.keys(scopes).some(k => k !== 'worldOneBook' && scopes[k]);
+    if (!hasAnyScope) { kwToast('请先勾选至少一个搜索范围', 'info'); return; }
      const chatTagPending = panel.querySelector('.kws-chat-tag-inp')
      ? panel.querySelector('.kws-chat-tag-inp').value.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean)
      : [];
@@ -2431,6 +2500,12 @@ function ensureWiEnhanceStyle() {
         }
         .kwcf-chip.del-mode {
             border-color: rgba(217, 83, 79, 0.72); background: rgba(217, 83, 79, 0.18);
+        }
+        /* 未开启的预设 / 世界书条目名：中间加删除线 */
+        .kwsearch-title-off {
+            text-decoration: line-through !important;
+            text-decoration-thickness: 1.5px !important;
+            opacity: 0.62 !important;
         }
     `;
     document.head.appendChild(style);
