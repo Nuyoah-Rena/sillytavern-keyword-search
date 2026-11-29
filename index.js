@@ -2851,6 +2851,26 @@ function ensureWiEnhanceStyle() {
             outline: none !important; box-shadow: none !important;
             -webkit-tap-highlight-color: transparent;
         }
+/* 展开预览弹窗：自适应包裹内容并强制上下居中 */
+        dialog:has(.kwexp-panel) {
+            height: fit-content !important;
+            min-height: 0 !important;
+            max-height: 86dvh !important;
+            top: 0 !important;
+            bottom: 0 !important;
+            margin: auto !important;
+        }
+        dialog:has(.kwexp-panel) .popup-body,
+        dialog:has(.kwexp-panel) .popup-content,
+        .kwexp-panel,
+        .kwexp-panel .kwsearch-glass {
+            height: auto !important;
+            min-height: 0 !important;
+        }
+        .kwexp-body {
+            max-height: 56vh !important;
+            max-height: 56dvh !important;
+        }
     `;
     document.head.appendChild(style);
 }
