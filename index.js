@@ -2854,28 +2854,21 @@ function ensureWiEnhanceStyle() {
             max-height: 56vh !important;
             max-height: 56dvh !important;
         }
-/* 搜索主界面固定高度：iPhone 上最高约 12.8cm（768px），外层锁死仅结果列表滚动 */
-        dialog:has(.kwsearch-panel:not(.kwv-panel)) {
-            height: min(768px, 86dvh) !important;
-            max-height: min(768px, 86dvh) !important;
-            top: 0 !important;
-            bottom: 0 !important;
-            margin: auto !important;
-            overflow: hidden !important;
-            box-sizing: border-box !important;
-        }
-        dialog:has(.kwsearch-panel:not(.kwv-panel)) .popup-body {
+        /* 搜索主界面：平时保持原生自适应高度，结果多时最高不超过 12.8cm（768px） */
+        dialog[open]:has(.kwsearch-panel:not(.kwv-panel)) {
             display: flex !important;
             flex-direction: column !important;
-            height: 100% !important;
+            height: auto !important;
             min-height: 0 !important;
+            max-height: min(768px, 86dvh) !important;
             overflow: hidden !important;
             box-sizing: border-box !important;
         }
+        dialog:has(.kwsearch-panel:not(.kwv-panel)) .popup-body,
         dialog:has(.kwsearch-panel:not(.kwv-panel)) .popup-content {
             display: flex !important;
             flex-direction: column !important;
-            flex: 1 1 0 !important;
+            flex: 0 1 auto !important;
             height: auto !important;
             min-height: 0 !important;
             overflow: hidden !important;
@@ -2885,71 +2878,72 @@ function ensureWiEnhanceStyle() {
             flex-shrink: 0 !important;
         }
         .kwsearch-modal .kwsearch-panel:not(.kwv-panel) {
-            height: min(768px, 86dvh) !important;
+            height: auto !important;
             max-height: min(768px, 86dvh) !important;
         }
-        .kwsearch-panel:not(.kwv-panel),
+        .kwsearch-panel:not(.kwv-panel) {
+            display: flex !important;
+            flex-direction: column !important;
+            flex: 0 1 auto !important;
+            width: 100% !important;
+            height: auto !important;
+            min-height: 0 !important;
+            overflow: hidden !important;
+            box-sizing: border-box !important;
+        }
         .kwsearch-panel:not(.kwv-panel) > .kwsearch-glass {
             display: flex !important;
             flex-direction: column !important;
-            flex: 1 1 0 !important;
-            height: 100% !important;
+            flex: 0 1 auto !important;
+            width: 100% !important;
+            height: auto !important;
             min-height: 0 !important;
-            max-height: none !important;
-            overflow: hidden !important;
+            overflow-y: auto !important;
             box-sizing: border-box !important;
+            -webkit-overflow-scrolling: touch;
         }
         .kwsearch-panel:not(.kwv-panel) > .kwsearch-glass > * {
             flex-shrink: 0;
         }
-        .kwsearch-panel:not(.kwv-panel) .kwsearch-collapsible {
+        .kwsearch-panel:not(.kwv-panel) > .kwsearch-glass > .kwsearch-results {
             flex: 0 1 auto !important;
-            min-height: 0 !important;
-            max-height: 62% !important;
-            overflow-y: auto !important;
-            -webkit-overflow-scrolling: touch;
-        }
-        .kwsearch-panel:not(.kwv-panel) .kwsearch-collapsible.is-collapsed {
-            display: none !important;
-        }
-        .kwsearch-panel:not(.kwv-panel) .kwsearch-tabs {
-            flex-shrink: 0 !important;
-            max-height: 92px;
-            overflow-y: auto;
-        }
-        .kwsearch-panel:not(.kwv-panel) .kwsearch-results {
-            flex: 1 1 0 !important;
             min-height: 0 !important;
             max-height: none !important;
             overflow-y: auto !important;
             -webkit-overflow-scrolling: touch;
             overscroll-behavior: contain;
         }
-        /* 「搜索」左侧折叠/展开按钮 */
+        .kwsearch-folded-hide {
+            display: none !important;
+        }
+        /* 「搜索」左侧收起/展开按钮：与搜索按钮同高齐平 */
         .kwsearch-action-row {
             display: flex !important;
             align-items: center !important;
+            justify-content: flex-end !important;
             gap: 8px !important;
+            width: 100% !important;
             flex-shrink: 0 !important;
-            margin: 4px 0 6px !important;
+            margin: 0 !important;
+            box-sizing: border-box !important;
         }
         .kws-fold-btn {
-            margin-left: auto !important;
             display: inline-flex !important;
             align-items: center !important;
             justify-content: center !important;
             gap: 4px !important;
-            padding: 5px 11px !important;
-            border-radius: 999px !important;
+            padding: 0 12px !important;
             border: 1px solid color-mix(in srgb, currentColor 24%, transparent) !important;
             background: color-mix(in srgb, currentColor 7%, transparent) !important;
             color: inherit !important;
-            font-size: 12.5px !important;
+            font-size: 13px !important;
             font-weight: 600 !important;
-            line-height: 1.2 !important;
+            line-height: 1 !important;
             cursor: pointer !important;
             white-space: nowrap !important;
             flex-shrink: 0 !important;
+            box-sizing: border-box !important;
+            margin: 0 !important;
             outline: none !important;
             box-shadow: none !important;
             -webkit-tap-highlight-color: transparent;
@@ -4621,7 +4615,7 @@ const expBtn = e.target.closest('.kwsearch-expand-btn[data-preview]');
         renderChatTags();
         syncChatFilterVis();
     }
-// 在「搜索」按钮左侧加入「收起 / 展开」按钮，一键折叠输入框至选项行
+    // 在「搜索」按钮左侧加入「收起 / 展开」按钮（不包裹外层容器，完全保留原生布局与间距）
     const glassEl = panel.querySelector('.kwsearch-glass') || panel;
     const topChildOf = (el) => {
         let cur = el;
@@ -4653,11 +4647,9 @@ const expBtn = e.target.closest('.kwsearch-expand-btn[data-preview]');
         const actionIdx = kids.indexOf(actionRow);
         const lastToWrap = (actionIdx > endIdx) ? (actionIdx - 1) : endIdx;
         if (startIdx >= 0 && lastToWrap >= startIdx) {
-            const foldBox = document.createElement('div');
-            foldBox.className = 'kwsearch-collapsible';
-            glassEl.insertBefore(foldBox, kids[startIdx]);
+            const foldTargets = [];
             for (let i = startIdx; i <= lastToWrap; i++) {
-                if (kids[i] !== actionRow) foldBox.appendChild(kids[i]);
+                if (kids[i] !== actionRow) foldTargets.push(kids[i]);
             }
 
             const CHEV_UP = '<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M2.5 7.5L6 4l3.5 3.5"/></svg>';
@@ -4665,8 +4657,10 @@ const expBtn = e.target.closest('.kwsearch-expand-btn[data-preview]');
             const foldBtn = document.createElement('button');
             foldBtn.type = 'button';
             foldBtn.className = 'kws-fold-btn';
+            let isFolded = false;
             const setFolded = (folded) => {
-                foldBox.classList.toggle('is-collapsed', folded);
+                isFolded = folded;
+                foldTargets.forEach(el => el.classList.toggle('kwsearch-folded-hide', folded));
                 foldBtn.classList.toggle('is-collapsed', folded);
                 foldBtn.setAttribute('aria-expanded', String(!folded));
                 foldBtn.title = folded ? '展开搜索条件' : '折叠搜索条件';
@@ -4674,13 +4668,21 @@ const expBtn = e.target.closest('.kwsearch-expand-btn[data-preview]');
                     ? `${CHEV_DOWN}<span>展开</span>`
                     : `${CHEV_UP}<span>收起</span>`;
             };
+            const syncFoldBtnSize = () => {
+                const h = searchBtn.getBoundingClientRect().height;
+                const cs = getComputedStyle(searchBtn);
+                if (h > 0) foldBtn.style.setProperty('height', `${Math.round(h)}px`, 'important');
+                if (cs.borderRadius) foldBtn.style.setProperty('border-radius', cs.borderRadius, 'important');
+            };
             setFolded(false);
             foldBtn.addEventListener('click', (e) => {
                 e.preventDefault();
-                setFolded(!foldBox.classList.contains('is-collapsed'));
+                setFolded(!isFolded);
                 foldBtn.blur();
             });
             actionRow.insertBefore(foldBtn, searchBtn);
+            requestAnimationFrame(syncFoldBtnSize);
+            setTimeout(syncFoldBtnSize, 120);
         }
     }
     
