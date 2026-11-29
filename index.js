@@ -251,7 +251,6 @@ function getCharacterFields() {
 // 该角色绑定的世界书条目（内嵌 character_book + data.extensions.world + charLore 附加书）
 async function getCharBoundWorldItems(ch) {
     if (!ch) return [];
-    const c = ctx();
     const out = [];
     const bookNames = new Set();
     const d = ch.data || {};
@@ -264,21 +263,7 @@ async function getCharBoundWorldItems(ch) {
         if (lore && Array.isArray(lore.extraBooks)) lore.extraBooks.forEach(n => bookNames.add(n));
     } catch (e) { console.warn(`[${EXT_ID}] 读取 charLore 失败`, e); }
     // 命名世界书（可跳转）
-    const loader = c.loadWorldInfo || (typeof window !== 'undefined' && window.loadWorldInfo);
-    if (loader) {
-        for (const name of bookNames) {
-            try {
-                const data = await loader(name);
-                const entries = (data && data.entries) ? data.entries : {};
-                for (const uid of Object.keys(entries)) {
-                    const e = entries[uid];
-                    const keys = [].concat(e.key || [], e.keysecondary || []);
-                    const title = e.comment || (keys.length ? keys.join(', ') : `#${uid}`);
-                    out.push({ title: `${name} · ${title}`, content: `${e.content || ''}`, keysText: keys.filter(Boolean).join(', '), disabled: Boolean(e.disable), jump: { type: 'wi', book: name, uid } });
-                }
-            } catch (e) { console.warn(`[${EXT_ID}] 角色世界书读取失败: ${name}`, e); }
-        }
-    }
+    for (const name of bookNames) out.push(...await getWorldInfoEntriesForBook(name));
     // 内嵌 character_book（无独立世界书可跳，仅展示）
     const emb = d.character_book && d.character_book.entries;
     if (emb) {
@@ -1913,10 +1898,8 @@ function showResultExpandPopup(item, panel) {
         ? `<del class="kwsearch-title-off">${esc(item.title)}</del>`
         : esc(item.title);
     const canJump = Boolean(item.jump && item.jump.type !== 'regexReplacement');
-    let fontSize = getPreviewFontSize();
+    const fontSize = getPreviewFontSize();
 
-const PLUS_SVG = 'A+';
-const MINUS_SVG = 'A-';
 
     const tmp = document.createElement('div');
     tmp.innerHTML = `<div class="kwsearch-panel kwv-panel kwexp-panel" data-theme="${esc(resolveTheme(getTheme()))}">
@@ -1924,10 +1907,7 @@ const MINUS_SVG = 'A-';
         <div class="kwexp-head">
           <span class="kwexp-title" title="${esc(item.title)}">${titleHtml}</span>
           <span class="kwexp-head-right">
-            <span class="kwexp-font-grp">
-              <button type="button" class="kwexp-font-btn kwexp-font-inc" title="增大字号" aria-label="增大字号">${PLUS_SVG}</button>
-              <button type="button" class="kwexp-font-btn kwexp-font-dec" title="减小字号" aria-label="减小字号">${MINUS_SVG}</button>
-            </span>
+            ${renderPreviewFontBtnsHtml()}
             <span class="kwexp-cnt">×${item.count}</span>
           </span>
         </div>
@@ -1940,28 +1920,7 @@ const MINUS_SVG = 'A-';
     </div>`;
     const wrap = tmp.firstElementChild;
     const bodyEl = wrap.querySelector('.kwexp-body');
-    const incBtn = wrap.querySelector('.kwexp-font-inc');
-    const decBtn = wrap.querySelector('.kwexp-font-dec');
-
-    const syncFontUI = () => {
-        bodyEl.style.fontSize = `${fontSize}px`;
-        incBtn.disabled = fontSize >= KW_EXP_FONT_MAX;
-        decBtn.disabled = fontSize <= KW_EXP_FONT_MIN;
-    };
-    syncFontUI();
-
-    incBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        fontSize = setPreviewFontSize(fontSize + 1);
-        syncFontUI();
-        incBtn.blur();
-    });
-    decBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        fontSize = setPreviewFontSize(fontSize - 1);
-        syncFontUI();
-        decBtn.blur();
-    });
+    bindPreviewFontControls(wrap, bodyEl);
 
     const closePreview = () => {
         const dlg = wrap.closest('dialog');
@@ -2839,6 +2798,9 @@ function clearKwCssHighlights() {
     } catch (e) { /* ignore */ }
 }
 
+const EYE_OPEN_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_CLOSED_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M3 8.5Q12 17 21 8.5"/><path d="M6.5 11.2L4.5 14M9.8 12.5L8.9 15.8M14.2 12.5L15.1 15.8M17.5 11.2L19.5 14"/></svg>';
+
 function attachNativeEditorHighlightBar({ host, ta, cmEditor, initialText, query, opts, insertBeforeEl }) {
     if (!host) return;
     if (typeof host._kwHlCleanup === 'function') {
@@ -2882,8 +2844,6 @@ function attachNativeEditorHighlightBar({ host, ta, cmEditor, initialText, query
     let matches = scanMatches(getText());
     if (!matches.length) return;
 
-    const EYE_OPEN_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
-    const EYE_CLOSED_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M3 8.5Q12 17 21 8.5"/><path d="M6.5 11.2L4.5 14M9.8 12.5L8.9 15.8M14.2 12.5L15.1 15.8M17.5 11.2L19.5 14"/></svg>';
 
     const bar = document.createElement('div');
     bar.className = 'kwsearch-wi-hlbox';
@@ -3663,8 +3623,6 @@ function attachPresetNameHighlight(form, nameInput, query, opts, withBar) {
     else form.appendChild(outer);
 
     let bar = null, idxSpan = null, totalSpan = null, prevBtn = null, nextBtn = null, toggleBtn = null;
-    const EYE_OPEN_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
-    const EYE_CLOSED_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M3 8.5Q12 17 21 8.5"/><path d="M6.5 11.2L4.5 14M9.8 12.5L8.9 15.8M14.2 12.5L15.1 15.8M17.5 11.2L19.5 14"/></svg>';
 
     if (withBar) {
         bar = document.createElement('div');
