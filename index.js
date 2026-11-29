@@ -808,7 +808,7 @@ function scan(items, query, opts) {
         if (count > 0) {
             total += count;
             const jump = item.jump ? (useSt ? { ...item.jump, stFold: true } : item.jump) : undefined;
-            results.push({ title: item.title, count, snippets, jump, chatGroup: item.chatGroup, disabled: Boolean(item.disabled) });
+            results.push({ title: item.title, count, snippets, jump, chatGroup: item.chatGroup, disabled: Boolean(item.disabled), content: rawText, stFold: useSt });
         }
     }
     results.sort((a, b) => b.count - a.count);
@@ -1141,13 +1141,25 @@ function renderResults(panel, groups, query) {
         tabsBox.innerHTML = '';
     }
 
-    const jumps = [];
+const jumps = [];
+    const previewItems = [];
+    const EXPAND_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5L2.5 13.5"/></svg>';
     const renderItemCard = (r, dispTitle) => {
         let attr = '';
         if (r.jump) {
             attr = ` data-jump="${jumps.length}" title="点击跳转到该位置"`;
             jumps.push(r.jump);
         }
+        const pIdx = previewItems.length;
+        previewItems.push({
+            title: r.title,
+            dispTitle,
+            count: r.count,
+            content: r.content || '',
+            stFold: Boolean(r.stFold),
+            disabled: Boolean(r.disabled),
+            jump: r.jump || null,
+        });
         let titleHtml = esc(dispTitle);
         if (r.disabled) {
             if (r.jump && r.jump.type === 'presetAll' && dispTitle.includes(' · ')) {
@@ -1160,7 +1172,10 @@ function renderResults(panel, groups, query) {
         let itemHtml = `<div class="kwsearch-item${r.jump ? ' kwsearch-clickable' : ''}"${attr}>
           <div class="kwsearch-item-head">
             <span class="kwsearch-title">${titleHtml}${r.jump ? ' <i class="fa-solid fa-arrow-right-to-bracket kwsearch-jump-icon"></i>' : ''}</span>
-            <span class="kwsearch-count">×${r.count}</span>
+            <span class="kwsearch-item-right">
+              <span class="kwsearch-count">×${r.count}</span>
+              <button type="button" class="kwsearch-expand-btn" data-preview="${pIdx}" title="展开预览全文" aria-label="展开预览全文">${EXPAND_SVG}</button>
+            </span>
           </div>`;
         for (const s of r.snippets) {
             itemHtml += `<div class="kwsearch-snip">${s.truncStart ? '…' : ''}${esc(s.before)}<mark>${esc(s.match)}</mark>${esc(s.after)}${s.truncEnd ? '…' : ''}</div>`;
@@ -1243,6 +1258,7 @@ function renderResults(panel, groups, query) {
     if (!shown.length) html = `<div class="kwsearch-empty">没有找到匹配的内容</div>`;
     box.innerHTML = html;
     panel._kwJumps = jumps;
+    panel._kwPreviewItems = previewItems;
     applyTabsState(panel);
 }
 
@@ -1852,14 +1868,92 @@ async function doJump(jump) {
     switch (jump.type) {
         case 'chat': return jumpChat(jump.mesid);
         case 'chatfile': return jumpChatFile(jump.file, jump.mesid);
-        case 'chatAllFloor': return jumpChatAllFloor(jump);
-        case 'chatSwipe': return showChatFloorViewer(jump);
+        case 'chatAllFloor': return jump.direct ? switchAndJumpChatFloor(jump) : jumpChatAllFloor(jump);
+        case 'chatSwipe': return jump.direct ? (jump.file ? jumpChatFile(jump.file, jump.mesid) : jumpChat(jump.mesid)) : showChatFloorViewer(jump);
         case 'wi': return jumpWorldInfo(jump.book, jump.uid, Boolean(jump.focusKey));
         case 'preset': return jumpPreset(jump.identifier, jump.name, jump.idx, jump.hlMode);
-        case 'presetAll': return jumpPresetGlobal(jump);
+        case 'presetAll': return jump.direct ? switchPresetThenJump(jump) : jumpPresetGlobal(jump);
         case 'regexReplacement': return showRegexReplacementViewer(jump.target);
         case 'char': return jumpChar(jump.field);
     }
+}
+
+// 点击卡片右上角展开按钮：新弹窗预览完整内容（底部提供「跳转」和「取消」）
+function showResultExpandPopup(item, panel) {
+    ensureWiEnhanceStyle();
+    const c = ctx();
+    const hlOpts = item.stFold ? { ...kwLastOpts, stFold: true } : kwLastOpts;
+    const bodyHtml = item.content
+        ? highlightHtml(item.content, kwLastQuery, hlOpts)
+        : '<span class="kwv-empty">（无正文内容）</span>';
+    const titleHtml = item.disabled
+        ? `<del class="kwsearch-title-off">${esc(item.title)}</del>`
+        : esc(item.title);
+    const canJump = Boolean(item.jump && item.jump.type !== 'regexReplacement');
+
+    const tmp = document.createElement('div');
+    tmp.innerHTML = `<div class="kwsearch-panel kwv-panel kwexp-panel" data-theme="${esc(resolveTheme(getTheme()))}">
+      <div class="kwsearch-glass">
+        <div class="kwexp-head">
+          <span class="kwexp-title" title="${esc(item.title)}">${titleHtml}</span>
+          <span class="kwexp-cnt">×${item.count}</span>
+        </div>
+        <div class="kwexp-body">${bodyHtml}</div>
+        <div class="kwexp-actions">
+          <button type="button" class="kwexp-btn kwexp-cancel">取消</button>
+          ${canJump ? '<button type="button" class="kwexp-btn kwexp-primary kwexp-jump"><i class="fa-solid fa-arrow-right-to-bracket"></i> 跳转</button>' : ''}
+        </div>
+      </div>
+    </div>`;
+    const wrap = tmp.firstElementChild;
+
+    const closePreview = () => {
+        const dlg = wrap.closest('dialog');
+        if (dlg) {
+            const ok = dlg.querySelector('.popup-button-ok, .popup-button-close');
+            if (ok) ok.click();
+            else if (typeof dlg.close === 'function') dlg.close();
+            return;
+        }
+        const fb = wrap.closest('.kwsearch-modal');
+        if (fb) fb.remove();
+    };
+
+    wrap.querySelector('.kwexp-cancel').addEventListener('click', (e) => {
+        e.preventDefault();
+        closePreview();
+    });
+    const jumpBtn = wrap.querySelector('.kwexp-jump');
+    if (jumpBtn && item.jump) {
+        jumpBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            closePreview();
+            setTimeout(() => jumpTo({ ...item.jump, direct: true }, panel), 80);
+        });
+    }
+
+    if (typeof c.callGenericPopup === 'function' && c.POPUP_TYPE) {
+        c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', {
+            wide: true,
+            large: true,
+            allowVerticalScrolling: true,
+            okButton: '关闭',
+            cancelButton: false,
+        });
+    } else {
+        showFallback(wrap);
+    }
+
+    // 打开后自动滚到正文里第一处高亮词
+    setTimeout(() => {
+        const body = wrap.querySelector('.kwexp-body');
+        const firstMark = body && body.querySelector('mark');
+        if (body && firstMark && body.clientHeight > 0) {
+            const bRect = body.getBoundingClientRect();
+            const mRect = firstMark.getBoundingClientRect();
+            body.scrollTop = Math.max(0, body.scrollTop + (mRect.top - bRect.top) - body.clientHeight / 3);
+        }
+    }, 100);
 }
 
 // 确保目标楼层已渲染（懒加载/高处/隐藏楼层先补出来）
@@ -2507,6 +2601,76 @@ function ensureWiEnhanceStyle() {
             text-decoration-thickness: 1.5px !important;
             opacity: 0.62 !important;
         }
+/* 取消卡片内部滚动，防止滑屏时误滚卡片内容 */
+        .kwsearch-results .kwsearch-item {
+            overflow: hidden !important;
+            overflow-y: hidden !important;
+            touch-action: pan-y;
+        }
+        .kwsearch-item-head {
+            display: flex !important; align-items: center !important;
+            justify-content: space-between !important; gap: 6px !important;
+        }
+        .kwsearch-item-head .kwsearch-title {
+            min-width: 0; flex: 1;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .kwsearch-item-right {
+            display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+        }
+        .kwsearch-expand-btn {
+            display: inline-flex; align-items: center; justify-content: center;
+            width: 24px; height: 24px; padding: 0; margin: 0; border-radius: 6px;
+            border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+            background: color-mix(in srgb, currentColor 7%, transparent);
+            color: inherit; opacity: 0.78; cursor: pointer; flex-shrink: 0;
+            transition: opacity 0.15s, background-color 0.15s, transform 0.12s;
+        }
+        .kwsearch-expand-btn:hover, .kwsearch-expand-btn:active {
+            opacity: 1; background: color-mix(in srgb, currentColor 16%, transparent);
+            transform: scale(0.95);
+        }
+        /* 展开全文预览弹窗 */
+        dialog:has(.kwexp-panel) .popup-controls { display: none !important; }
+        .kwexp-head {
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            padding-bottom: 8px; margin-bottom: 8px;
+            border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+        }
+        .kwexp-title {
+            font-weight: 700; font-size: 14px; min-width: 0; flex: 1;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .kwexp-cnt {
+            font-size: 12px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
+            background: color-mix(in srgb, currentColor 10%, transparent); flex-shrink: 0;
+        }
+        .kwexp-body {
+            max-height: 56vh; overflow-y: auto; padding: 10px 12px; border-radius: 10px;
+            border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+            background: color-mix(in srgb, currentColor 4%, transparent);
+            white-space: pre-wrap; word-break: break-word; font-size: 13.5px; line-height: 1.6;
+            -webkit-overflow-scrolling: touch;
+        }
+        .kwexp-body mark {
+            background: #ffe066; color: #181818; border-radius: 3px; padding: 0 2px; font-weight: 600;
+        }
+        .kwexp-actions {
+            display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+            margin-top: 12px;
+        }
+        .kwexp-btn {
+            flex: 1; max-width: 150px; padding: 8px 14px; border-radius: 9px;
+            font-size: 13.5px; font-weight: 600; cursor: pointer;
+            border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+            background: color-mix(in srgb, currentColor 8%, transparent); color: inherit;
+            display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+        }
+        .kwexp-btn.kwexp-primary {
+            border-color: var(--kw-wi-accent);
+            background: color-mix(in srgb, var(--kw-wi-accent) 26%, transparent);
+        }
+        .kwexp-btn:active { transform: scale(0.97); }
     `;
     document.head.appendChild(style);
 }
@@ -3961,6 +4125,15 @@ function buildPanel(prefill) {
         if (wbHead) {
             const card = wbHead.closest('.kwsearch-wb-card');
             if (card) card.classList.toggle('is-collapsed');
+            return;
+        }
+const expBtn = e.target.closest('.kwsearch-expand-btn[data-preview]');
+        if (expBtn) {
+            e.preventDefault();
+            e.stopPropagation();
+            const list = panel._kwPreviewItems || [];
+            const data = list[Number(expBtn.dataset.preview)];
+            if (data) showResultExpandPopup(data, panel);
             return;
         }
         const item = e.target.closest('.kwsearch-item[data-jump]');
