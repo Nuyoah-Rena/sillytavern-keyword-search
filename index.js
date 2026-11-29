@@ -1878,7 +1878,63 @@ async function doJump(jump) {
     }
 }
 
-// 点击卡片右上角展开按钮：新弹窗预览完整内容（底部提供「跳转」和「取消」）
+const KW_EXP_FONT_MIN = 11;
+const KW_EXP_FONT_MAX = 24;
+const KW_EXP_FONT_DEFAULT = 14;
+const KW_EXP_FONT_LS_KEY = 'kwsearch_preview_font_size';
+
+function getPreviewFontSize() {
+    const s = getStore();
+    let v = s && Number(s.previewFontSize);
+    if (!Number.isFinite(v)) {
+        try { v = Number(localStorage.getItem(KW_EXP_FONT_LS_KEY)); } catch (e) { v = NaN; }
+    }
+    return (Number.isFinite(v) && v >= KW_EXP_FONT_MIN && v <= KW_EXP_FONT_MAX) ? v : KW_EXP_FONT_DEFAULT;
+}
+
+function setPreviewFontSize(size) {
+    const clamped = Math.max(KW_EXP_FONT_MIN, Math.min(KW_EXP_FONT_MAX, Math.round(size)));
+    const s = getStore();
+    if (s) {
+        s.previewFontSize = clamped;
+        saveStore();
+    }
+    try { localStorage.setItem(KW_EXP_FONT_LS_KEY, String(clamped)); } catch (e) { /* ignore */ }
+    return clamped;
+}
+function renderPreviewFontBtnsHtml() {
+    return `<span class="kwexp-font-grp">
+      <button type="button" class="kwexp-font-btn kwexp-font-inc" title="增大字号" aria-label="增大字号">A+</button>
+      <button type="button" class="kwexp-font-btn kwexp-font-dec" title="减小字号" aria-label="减小字号">A-</button>
+    </span>`;
+}
+
+function bindPreviewFontControls(rootEl, bodyEl) {
+    if (!rootEl || !bodyEl) return;
+    let size = getPreviewFontSize();
+    const incBtn = rootEl.querySelector('.kwexp-font-inc');
+    const decBtn = rootEl.querySelector('.kwexp-font-dec');
+    const sync = () => {
+        bodyEl.style.setProperty('font-size', `${size}px`, 'important');
+        if (incBtn) incBtn.disabled = size >= KW_EXP_FONT_MAX;
+        if (decBtn) decBtn.disabled = size <= KW_EXP_FONT_MIN;
+    };
+    sync();
+    if (incBtn) incBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        size = setPreviewFontSize(size + 1);
+        sync();
+        incBtn.blur();
+    });
+    if (decBtn) decBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        size = setPreviewFontSize(size - 1);
+        sync();
+        decBtn.blur();
+    });
+}
+
+// 点击卡片右上角展开按钮：新弹窗预览完整内容（带字号记忆、左「跳转」右「取消」）
 function showResultExpandPopup(item, panel) {
     ensureWiEnhanceStyle();
     const c = ctx();
@@ -1890,22 +1946,55 @@ function showResultExpandPopup(item, panel) {
         ? `<del class="kwsearch-title-off">${esc(item.title)}</del>`
         : esc(item.title);
     const canJump = Boolean(item.jump && item.jump.type !== 'regexReplacement');
+    let fontSize = getPreviewFontSize();
+
+const PLUS_SVG = 'A+';
+const MINUS_SVG = 'A-';
 
     const tmp = document.createElement('div');
     tmp.innerHTML = `<div class="kwsearch-panel kwv-panel kwexp-panel" data-theme="${esc(resolveTheme(getTheme()))}">
       <div class="kwsearch-glass">
         <div class="kwexp-head">
           <span class="kwexp-title" title="${esc(item.title)}">${titleHtml}</span>
-          <span class="kwexp-cnt">×${item.count}</span>
+          <span class="kwexp-head-right">
+            <span class="kwexp-font-grp">
+              <button type="button" class="kwexp-font-btn kwexp-font-inc" title="增大字号" aria-label="增大字号">${PLUS_SVG}</button>
+              <button type="button" class="kwexp-font-btn kwexp-font-dec" title="减小字号" aria-label="减小字号">${MINUS_SVG}</button>
+            </span>
+            <span class="kwexp-cnt">×${item.count}</span>
+          </span>
         </div>
-        <div class="kwexp-body">${bodyHtml}</div>
+        <div class="kwexp-body" style="font-size:${fontSize}px">${bodyHtml}</div>
         <div class="kwexp-actions">
-          <button type="button" class="kwexp-btn kwexp-cancel">取消</button>
           ${canJump ? '<button type="button" class="kwexp-btn kwexp-primary kwexp-jump"><i class="fa-solid fa-arrow-right-to-bracket"></i> 跳转</button>' : ''}
+          <button type="button" class="kwexp-btn kwexp-cancel">取消</button>
         </div>
       </div>
     </div>`;
     const wrap = tmp.firstElementChild;
+    const bodyEl = wrap.querySelector('.kwexp-body');
+    const incBtn = wrap.querySelector('.kwexp-font-inc');
+    const decBtn = wrap.querySelector('.kwexp-font-dec');
+
+    const syncFontUI = () => {
+        bodyEl.style.fontSize = `${fontSize}px`;
+        incBtn.disabled = fontSize >= KW_EXP_FONT_MAX;
+        decBtn.disabled = fontSize <= KW_EXP_FONT_MIN;
+    };
+    syncFontUI();
+
+    incBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        fontSize = setPreviewFontSize(fontSize + 1);
+        syncFontUI();
+        incBtn.blur();
+    });
+    decBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        fontSize = setPreviewFontSize(fontSize - 1);
+        syncFontUI();
+        decBtn.blur();
+    });
 
     const closePreview = () => {
         const dlg = wrap.closest('dialog');
@@ -1944,14 +2033,20 @@ function showResultExpandPopup(item, panel) {
         showFallback(wrap);
     }
 
-    // 打开后自动滚到正文里第一处高亮词
+    // 取消弹窗打开时的默认聚焦（避免出现蓝框），并滚到第一处高亮词
+    const clearFocus = () => {
+        if (document.activeElement && wrap.contains(document.activeElement)) {
+            try { document.activeElement.blur(); } catch (e) { /* ignore */ }
+        }
+    };
+    requestAnimationFrame(clearFocus);
     setTimeout(() => {
-        const body = wrap.querySelector('.kwexp-body');
-        const firstMark = body && body.querySelector('mark');
-        if (body && firstMark && body.clientHeight > 0) {
-            const bRect = body.getBoundingClientRect();
+        clearFocus();
+        const firstMark = bodyEl && bodyEl.querySelector('mark');
+        if (bodyEl && firstMark && bodyEl.clientHeight > 0) {
+            const bRect = bodyEl.getBoundingClientRect();
             const mRect = firstMark.getBoundingClientRect();
-            body.scrollTop = Math.max(0, body.scrollTop + (mRect.top - bRect.top) - body.clientHeight / 3);
+            bodyEl.scrollTop = Math.max(0, bodyEl.scrollTop + (mRect.top - bRect.top) - bodyEl.clientHeight / 3);
         }
     }, 100);
 }
@@ -2221,6 +2316,7 @@ async function jumpChatAllFloor(jump) {
 }
 
 function showChatFloorViewer(jump) {
+    ensureWiEnhanceStyle();
     const c = ctx();
     const text = `${jump.previewText || ''}`;
     const hlOpts = jump.stFold ? { ...kwLastOpts, stFold: true } : kwLastOpts;
@@ -2236,15 +2332,19 @@ function showChatFloorViewer(jump) {
     const btnLabel = isLocalSwipe
         ? (jump.file ? `打开此存档并跳转至 #${jump.mesid} 楼` : `跳转到 #${jump.mesid} 楼`)
         : `切换到此聊天并跳转至 #${jump.mesid} 楼`;
+    const fontSize = getPreviewFontSize();
 
     const html = `<div class="kwsearch-panel kwv-panel" data-theme="${esc(resolveTheme(getTheme()))}">
       <div class="kwsearch-glass">
         <div class="kwv-head">
           <span class="kwv-preset"><i class="fa-solid fa-comments"></i> ${esc(headTitle)}</span>
           <span class="kwv-name">#${jump.mesid} ${esc(jump.who || '')}${esc(swipeTag)}</span>
-          <button class="kwv-close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+          <span class="kwv-head-right">
+            ${renderPreviewFontBtnsHtml()}
+            <button class="kwv-close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+          </span>
         </div>
-        <div class="kwv-body">${text ? highlightHtml(text, kwLastQuery, hlOpts) : '<span class="kwv-empty">（该楼层无正文内容）</span>'}</div>
+        <div class="kwv-body" style="font-size:${fontSize}px !important">${text ? highlightHtml(text, kwLastQuery, hlOpts) : '<span class="kwv-empty">（该楼层无正文内容）</span>'}</div>
         ${canSwitch ? `<div class="kwv-actions">
           <button class="kwv-switch"><i class="fa-solid fa-arrow-right-to-bracket"></i> ${esc(btnLabel)}</button>
         </div>` : ''}
@@ -2259,8 +2359,11 @@ function showChatFloorViewer(jump) {
         return;
     }
     setTimeout(() => {
-        const sw = document.querySelector('.kwv-switch');
-        const cl = document.querySelector('.kwv-close');
+        const panels = document.querySelectorAll('.kwv-panel:not(.kwexp-panel)');
+        const curPanel = panels[panels.length - 1] || document;
+        bindPreviewFontControls(curPanel, curPanel.querySelector('.kwv-body'));
+        const sw = curPanel.querySelector('.kwv-switch');
+        const cl = curPanel.querySelector('.kwv-close');
         const closePopup = (el) => {
             const dlg = el && el.closest('dialog');
             const ok = dlg && (dlg.querySelector('.popup-button-ok') || dlg.querySelector('.popup-button-close'));
@@ -2671,6 +2774,83 @@ function ensureWiEnhanceStyle() {
             background: color-mix(in srgb, var(--kw-wi-accent) 26%, transparent);
         }
         .kwexp-btn:active { transform: scale(0.97); }
+/* 缩小卡片右上角展开按钮与标题齐平，同时保留舒适隐形触控区 */
+        .kwsearch-item-right {
+            gap: 6px !important;
+        }
+        .kwsearch-expand-btn {
+            position: relative !important;
+            width: 18px !important; height: 18px !important;
+            border-radius: 5px !important; padding: 0 !important;
+            line-height: 1 !important;
+        }
+        .kwsearch-expand-btn::after {
+            content: ''; position: absolute; inset: -5px;
+        }
+        .kwsearch-expand-btn svg {
+            width: 10px !important; height: 10px !important; display: block !important;
+        }
+        /* 展开大窗口：字号调节组 + 50dvh 高度 + 底部按钮居中 + 彻底去聚焦蓝框 */
+        .kwexp-head-right {
+            display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+        }
+        .kwexp-font-grp {
+            display: inline-flex; align-items: center; gap: 4px;
+        }
+        .kwexp-font-btn {
+            display: inline-flex; align-items: center; justify-content: center;
+            width: 22px; height: 22px; padding: 0; margin: 0; border-radius: 6px;
+            border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+            background: color-mix(in srgb, currentColor 7%, transparent);
+            color: inherit; cursor: pointer; flex-shrink: 0;
+            transition: opacity 0.15s, background-color 0.15s, transform 0.12s;
+        }
+        .kwexp-font-btn:hover, .kwexp-font-btn:active {
+            background: color-mix(in srgb, currentColor 16%, transparent);
+            transform: scale(0.94);
+        }
+        .kwexp-font-btn:disabled {
+            opacity: 0.32; cursor: default; transform: none;
+        }
+        .kwexp-body {
+            max-height: 50vh !important;
+            max-height: 50dvh !important;
+        }
+        .kwexp-actions {
+            justify-content: center !important;
+            width: 100% !important; gap: 12px !important;
+            margin: 12px 0 0 !important; padding: 0 !important;
+            box-sizing: border-box !important;
+        }
+        .kwexp-btn {
+            flex: 1 1 0 !important; max-width: 150px !important;
+            margin: 0 !important; box-sizing: border-box !important;
+        }
+        .kwexp-panel button,
+        .kwexp-panel button:focus,
+        .kwexp-panel button:focus-visible {
+            outline: none !important;
+            box-shadow: none !important;
+            -webkit-tap-highlight-color: transparent;
+        }
+/* A+ / A- 按钮尺寸与三处预览窗统一样式 */
+        .kwexp-font-btn {
+            width: auto !important; min-width: 28px !important; height: 22px !important;
+            padding: 0 5px !important; font-size: 11px !important; font-weight: 700 !important;
+            line-height: 1 !important; letter-spacing: -0.3px !important; white-space: nowrap !important;
+        }
+        .kwv-head-right {
+            margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+        }
+        .kwv-head-right .kwv-close {
+            margin-left: 0 !important;
+        }
+        .kwv-panel .kwexp-font-btn,
+        .kwv-panel .kwexp-font-btn:focus,
+        .kwv-panel .kwexp-font-btn:focus-visible {
+            outline: none !important; box-shadow: none !important;
+            -webkit-tap-highlight-color: transparent;
+        }
     `;
     document.head.appendChild(style);
 }
@@ -3915,6 +4095,7 @@ async function jumpPresetGlobal(jump) {
 
 // 只读查看其它预设的某条条目内容（不切换预设）
 function showPresetEntryViewer(jump) {
+    ensureWiEnhanceStyle();
     const c = ctx();
     const pm = getOpenAIPresetManager();
     let content = '', role = '';
@@ -3931,6 +4112,7 @@ function showPresetEntryViewer(jump) {
     const bodyHtml = content
         ? ((hlMode === 'content' || hlMode === 'both') ? highlightHtml(content, kwLastQuery, kwLastOpts) : esc(content))
         : '<span class="kwv-empty">（该条目无内容或未找到）</span>';
+    const fontSize = getPreviewFontSize();
 
     const html = `<div class="kwsearch-panel kwv-panel" data-theme="${esc(resolveTheme(getTheme()))}">
       <div class="kwsearch-glass">
@@ -3938,9 +4120,12 @@ function showPresetEntryViewer(jump) {
           <span class="kwv-preset"><i class="fa-solid fa-layer-group"></i> ${esc(jump.preset)}</span>
           <span class="kwv-name">${nameHtml}</span>
           ${role ? `<span class="kwv-role">${esc(role)}</span>` : ''}
-          <button class="kwv-close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+          <span class="kwv-head-right">
+            ${renderPreviewFontBtnsHtml()}
+            <button class="kwv-close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+          </span>
         </div>
-        <div class="kwv-body">${bodyHtml}</div>
+        <div class="kwv-body" style="font-size:${fontSize}px !important">${bodyHtml}</div>
         <div class="kwv-actions">
           <button class="kwv-switch"><i class="fa-solid fa-arrow-right-arrow-left"></i> 切换到此预设并编辑</button>
         </div>
@@ -3955,8 +4140,11 @@ function showPresetEntryViewer(jump) {
         return;
     }
     setTimeout(() => {
-        const sw = document.querySelector('.kwv-switch');
-        const cl = document.querySelector('.kwv-close');
+        const panels = document.querySelectorAll('.kwv-panel:not(.kwexp-panel)');
+        const curPanel = panels[panels.length - 1] || document;
+        bindPreviewFontControls(curPanel, curPanel.querySelector('.kwv-body'));
+        const sw = curPanel.querySelector('.kwv-switch');
+        const cl = curPanel.querySelector('.kwv-close');
         const closePopup = (el) => {
             const dlg = el && el.closest('dialog');
             const ok = dlg && (dlg.querySelector('.popup-button-ok') || dlg.querySelector('.popup-button-close'));
