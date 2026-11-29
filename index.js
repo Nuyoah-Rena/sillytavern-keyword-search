@@ -72,9 +72,13 @@ let kwLastOpts = { caseSensitive: false, regex: false };
  * ========================================================== */
 
 // 当前对话补全预设的条目（Prompt Manager 的 prompts 数组）
-function getPresetPrompts() {
+function getOaiSettings() {
     const c = ctx();
-    const oai = c.chatCompletionSettings || (typeof window !== 'undefined' && window.oai_settings) || c.oai_settings;
+    return c.chatCompletionSettings || (typeof window !== 'undefined' && window.oai_settings) || c.oai_settings;
+}
+
+function getPresetPrompts() {
+    const oai = getOaiSettings();
     if (oai && Array.isArray(oai.prompts)) return oai.prompts;
     console.warn(`[${EXT_ID}] 没找到预设 prompts，请检查 getContext().chatCompletionSettings`);
     return [];
@@ -107,8 +111,7 @@ function buildPresetEnabledMap(presetObj, activeOrder) {
 }
 
 async function getCurrentPresetEnabledMap() {
-    const c = ctx();
-    const oai = c.chatCompletionSettings || (typeof window !== 'undefined' && window.oai_settings) || c.oai_settings;
+    const oai = getOaiSettings();
     try {
         const mod = await import('/scripts/openai.js');
         const pm = mod && mod.promptManager;
@@ -1126,7 +1129,6 @@ const jumps = [];
         const pIdx = previewItems.length;
         previewItems.push({
             title: r.title,
-            dispTitle,
             count: r.count,
             content: r.content || '',
             stFold: Boolean(r.stFold),
@@ -1323,7 +1325,7 @@ function kwThemedConfirm(htmlBody, buttons) {
 }
 
 // 收集可替换目标（每个预设条目 / 每条消息 / 每个角色卡字段为一项）
-const REPLACE_SRC_LABEL = { preset: '预设', wi: '世界书', chat: '聊天', char: '角色卡', charbook: '角色内嵌世界书', regex: '正则' };
+const REPLACE_SRC_LABEL = { preset: '预设', wi: '世界书', chat: '聊天', char: '角色卡', charbook: '角色内嵌世界书' };
 const REGEX_SRC_LABEL = { global: '全局正则', preset: '预设正则', character: '角色卡正则' };
 
 // 角色绑定的世界书可替换目标：命名书（saveWorldInfo）+ 内嵌 character_book（merge-attributes）
@@ -1784,7 +1786,7 @@ function flash(el) {
     setTimeout(() => el.classList.remove('kwsearch-flash'), 2000);
 }
 
-function resolvePresetHlMode(jump, panel) {
+function resolvePresetHlMode(panel) {
     const sel = panel && panel._kwSelectedCats;
     if (sel && sel.size > 0) {
         const hasContent = sel.has('preset');
@@ -1799,7 +1801,7 @@ function resolvePresetHlMode(jump, panel) {
 function jumpTo(jump, panel) {
     const resolvedJump = { ...jump };
     if (resolvedJump.type === 'preset' || resolvedJump.type === 'presetAll') {
-        resolvedJump.hlMode = resolvePresetHlMode(resolvedJump, panel);
+        resolvedJump.hlMode = resolvePresetHlMode(panel);
     }
     // 先关闭搜索弹窗，露出目标
     try {
@@ -3343,7 +3345,7 @@ async function jumpWorldInfo(book, uid, focusKey = false) {
     const matchedOpt = Array.from(selEl.options).find(o => o.textContent.trim() === book);
     if (matchedOpt) targetVal = matchedOpt.value;
     if (targetVal === null) {
-        const names = ctx().getWorldInfoNames ? ctx().getWorldInfoNames() : (window.world_names || []);
+        const names = getAllWorldNames();
         const index = names.indexOf(book);
         if (index >= 0) targetVal = String(index);
     }
