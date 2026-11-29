@@ -60,18 +60,6 @@ function clearHistory() {
     saveStore();
 }
 
-function saveLastState(query, scopes, opts) {
-    const s = getStore();
-    if (!s) return;
-    s.last = { query, scopes, opts };
-    saveStore();
-}
-
-function getLastState() {
-    const s = getStore();
-    return s ? s.last : null;
-}
-
 // 上次搜索结果（仅本会话内存，不持久化——结果可能过时且体积大）
 let kwLastGroups = null;
 let kwLastQuery = '';
@@ -1754,9 +1742,8 @@ async function doSearch(panel) {
         const onProgress = (stage) => { summary.textContent = `搜索中… ${stage}`; };
         const groups = await runSearch(query, scopes, opts, onProgress);
         renderResults(panel, groups, query);
-        // 记录历史 + 上次状态 + 缓存结果
+        // 记录历史 + 缓存结果
         addHistory(query);
-        saveLastState(query, scopes, opts);
         kwLastGroups = groups;
         kwLastQuery = query;
         kwLastOpts = opts;
@@ -1781,26 +1768,6 @@ function renderHistory(panel) {
     }
     html += '<span class="kws-hist-clear" title="清空全部">清空</span>';
     box.innerHTML = html;
-}
-
-// 恢复勾选状态
-function applyScopes(panel, scopes, opts) {
-    if (scopes) {
-        panel.querySelectorAll('[data-scope]').forEach(cb => {
-            if (cb.dataset.scope.startsWith('regex')) {
-                cb.checked = false;
-                return;
-            }
-            if (Object.prototype.hasOwnProperty.call(scopes, cb.dataset.scope)) cb.checked = !!scopes[cb.dataset.scope];
-        });
-    }
-    if (opts) {
-        const cs = panel.querySelector('.kws-case'); if (cs) cs.checked = !!opts.caseSensitive;
-        const rg = panel.querySelector('.kws-regex'); if (rg) rg.checked = !!opts.regex;
-        const cu = panel.querySelector('.kws-chat-user'); if (cu && opts.chatIncludeUser !== undefined) cu.checked = !!opts.chatIncludeUser;
-        const cst = panel.querySelector('.kws-chat-st'); if (cst && opts.chatCaseST !== undefined) cst.checked = !!opts.chatCaseST;
-        const csw = panel.querySelector('.kws-chat-swipes'); if (csw && opts.chatIncludeSwipes !== undefined) csw.checked = !!opts.chatIncludeSwipes;
-    }
 }
 
 /* ---------- 跳转到关键词所在位置 ---------- */
@@ -1948,38 +1915,8 @@ function showResultExpandPopup(item, panel) {
     const canJump = Boolean(item.jump && item.jump.type !== 'regexReplacement');
     let fontSize = getPreviewFontSize();
 
-    // 打开预览前先记住结果列表的滚动位置，并取消当前焦点避免 Safari 关闭弹窗时把页面拉跳
-    const scrollTargets = [
-        panel && panel.querySelector('.kwsearch-results'),
-        panel,
-        panel && panel.querySelector('.kwsearch-glass'),
-        panel && panel.closest('.popup-content'),
-        panel && panel.closest('.popup-body'),
-    ].filter(Boolean);
-    const savedScrolls = scrollTargets.map(el => ({ el, top: el.scrollTop }));
-    const savedWinY = window.scrollY;
-    if (document.activeElement && typeof document.activeElement.blur === 'function') {
-        try { document.activeElement.blur(); } catch (e) { /* ignore */ }
-    }
-
-    const restoreScrolls = () => {
-        if (document.activeElement && panel && panel.contains(document.activeElement)) {
-            try { document.activeElement.blur(); } catch (e) { /* ignore */ }
-        }
-        savedScrolls.forEach(({ el, top }) => {
-            if (el && el.isConnected && el.scrollTop !== top) el.scrollTop = top;
-        });
-        if (Math.abs(window.scrollY - savedWinY) > 1) window.scrollTo(0, savedWinY);
-    };
-    const scheduleRestore = () => {
-        restoreScrolls();
-        requestAnimationFrame(restoreScrolls);
-        setTimeout(restoreScrolls, 50);
-        setTimeout(restoreScrolls, 140);
-    };
-
-    const PLUS_SVG = 'A+';
-    const MINUS_SVG = 'A-';
+const PLUS_SVG = 'A+';
+const MINUS_SVG = 'A-';
 
     const tmp = document.createElement('div');
     tmp.innerHTML = `<div class="kwsearch-panel kwv-panel kwexp-panel" data-theme="${esc(resolveTheme(getTheme()))}">
@@ -2026,30 +1963,27 @@ function showResultExpandPopup(item, panel) {
         decBtn.blur();
     });
 
-    let isJumping = false;
-    const closePreview = (shouldRestore = true) => {
+    const closePreview = () => {
         const dlg = wrap.closest('dialog');
         if (dlg) {
             const ok = dlg.querySelector('.popup-button-ok, .popup-button-close');
             if (ok) ok.click();
             else if (typeof dlg.close === 'function') dlg.close();
-        } else {
-            const fb = wrap.closest('.kwsearch-modal');
-            if (fb) fb.remove();
+            return;
         }
-        if (shouldRestore) scheduleRestore();
+        const fb = wrap.closest('.kwsearch-modal');
+        if (fb) fb.remove();
     };
 
     wrap.querySelector('.kwexp-cancel').addEventListener('click', (e) => {
         e.preventDefault();
-        closePreview(true);
+        closePreview();
     });
     const jumpBtn = wrap.querySelector('.kwexp-jump');
     if (jumpBtn && item.jump) {
         jumpBtn.addEventListener('click', (e) => {
             e.preventDefault();
-            isJumping = true;
-            closePreview(false);
+            closePreview();
             setTimeout(() => jumpTo({ ...item.jump, direct: true }, panel), 80);
         });
     }
@@ -2066,21 +2000,13 @@ function showResultExpandPopup(item, panel) {
         showFallback(wrap);
     }
 
-    // 取消弹窗打开时的默认聚焦，同时监听任意方式关闭时恢复列表原位
+    // 取消弹窗打开时的默认聚焦（避免出现蓝框），并滚到第一处高亮词
     const clearFocus = () => {
         if (document.activeElement && wrap.contains(document.activeElement)) {
             try { document.activeElement.blur(); } catch (e) { /* ignore */ }
         }
     };
-    requestAnimationFrame(() => {
-        clearFocus();
-        const dlg = wrap.closest('dialog');
-        if (dlg) {
-            dlg.addEventListener('close', () => {
-                if (!isJumping) scheduleRestore();
-            }, { once: true });
-        }
-    });
+    requestAnimationFrame(clearFocus);
     setTimeout(() => {
         clearFocus();
         const firstMark = bodyEl && bodyEl.querySelector('mark');
@@ -2617,11 +2543,6 @@ function ensureWiEnhanceStyle() {
         .kwsearch-tabs .kws-tab-x:hover, .kwsearch-tabs .kws-tab-x:active {
             color: #50545c; background: rgba(143, 149, 158, 0.22);
         }
-/* 只选中「世界书触发词」时卡片高度：约 1.5cm，想微调改 90px 即可 */
-        .kwsearch-panel.kw-only-wikey .kwsearch-results .kwsearch-item {
-            height: 90px !important;
-            max-height: 90px !important;
-        }
         /* 单行 <input>（如预设条目名）的透明同步高亮层 */
         .kwsearch-input-hl-inner {
             display: flex !important; align-items: center !important;
@@ -2673,10 +2594,7 @@ function ensureWiEnhanceStyle() {
             min-height: 150px !important;
             max-height: 150px !important;
             flex: 0 0 150px !important;
-            overflow-y: auto !important;
             box-sizing: border-box !important;
-            overscroll-behavior: auto;
-            -webkit-overflow-scrolling: touch;
         }
         /* 只选中「世界书触发词」时卡片高度：约 1.5cm */
         .kwsearch-panel.kw-only-wikey .kwsearch-results .kwsearch-item {
@@ -2853,10 +2771,6 @@ function ensureWiEnhanceStyle() {
         .kwexp-font-btn:disabled {
             opacity: 0.32; cursor: default; transform: none;
         }
-        .kwexp-body {
-            max-height: 50vh !important;
-            max-height: 50dvh !important;
-        }
         .kwexp-actions {
             justify-content: center !important;
             width: 100% !important; gap: 12px !important;
@@ -2911,114 +2825,6 @@ function ensureWiEnhanceStyle() {
         .kwexp-body {
             max-height: 56vh !important;
             max-height: 56dvh !important;
-        }
-        /* 搜索主界面固定高度：iPhone 上最高约 12.8cm（768px），外层锁死仅结果列表滚动 */
-        dialog:has(.kwsearch-panel:not(.kwv-panel)) {
-            height: min(768px, 86dvh) !important;
-            max-height: min(768px, 86dvh) !important;
-            top: 0 !important;
-            bottom: 0 !important;
-            margin: auto !important;
-            overflow: hidden !important;
-            box-sizing: border-box !important;
-        }
-        dialog:has(.kwsearch-panel:not(.kwv-panel)) .popup-body {
-            display: flex !important;
-            flex-direction: column !important;
-            height: 100% !important;
-            min-height: 0 !important;
-            overflow: hidden !important;
-            box-sizing: border-box !important;
-        }
-        dialog:has(.kwsearch-panel:not(.kwv-panel)) .popup-content {
-            display: flex !important;
-            flex-direction: column !important;
-            flex: 1 1 0 !important;
-            height: auto !important;
-            min-height: 0 !important;
-            overflow: hidden !important;
-            box-sizing: border-box !important;
-        }
-        dialog:has(.kwsearch-panel:not(.kwv-panel)) .popup-controls {
-            flex-shrink: 0 !important;
-        }
-        .kwsearch-modal .kwsearch-panel:not(.kwv-panel) {
-            height: min(768px, 86dvh) !important;
-            max-height: min(768px, 86dvh) !important;
-        }
-        .kwsearch-panel:not(.kwv-panel),
-        .kwsearch-panel:not(.kwv-panel) > .kwsearch-glass {
-            display: flex !important;
-            flex-direction: column !important;
-            flex: 1 1 0 !important;
-            height: 100% !important;
-            min-height: 0 !important;
-            max-height: none !important;
-            overflow: hidden !important;
-            box-sizing: border-box !important;
-        }
-        .kwsearch-panel:not(.kwv-panel) > .kwsearch-glass > * {
-            flex-shrink: 0;
-        }
-        .kwsearch-panel:not(.kwv-panel) .kwsearch-collapsible {
-            flex: 0 1 auto !important;
-            min-height: 0 !important;
-            max-height: 62% !important;
-            overflow-y: auto !important;
-            -webkit-overflow-scrolling: touch;
-        }
-        .kwsearch-panel:not(.kwv-panel) .kwsearch-collapsible.is-collapsed {
-            display: none !important;
-        }
-        .kwsearch-panel:not(.kwv-panel) .kwsearch-tabs {
-            flex-shrink: 0 !important;
-            max-height: 92px;
-            overflow-y: auto;
-        }
-        .kwsearch-panel:not(.kwv-panel) .kwsearch-results {
-            flex: 1 1 0 !important;
-            min-height: 0 !important;
-            max-height: none !important;
-            overflow-y: auto !important;
-            -webkit-overflow-scrolling: touch;
-            overscroll-behavior: contain;
-        }
-        /* 「搜索」左侧折叠/展开按钮 */
-        .kwsearch-action-row {
-            display: flex !important;
-            align-items: center !important;
-            gap: 8px !important;
-            flex-shrink: 0 !important;
-            margin: 4px 0 6px !important;
-        }
-        .kws-fold-btn {
-            margin-left: auto !important;
-            display: inline-flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            gap: 4px !important;
-            padding: 5px 11px !important;
-            border-radius: 999px !important;
-            border: 1px solid color-mix(in srgb, currentColor 24%, transparent) !important;
-            background: color-mix(in srgb, currentColor 7%, transparent) !important;
-            color: inherit !important;
-            font-size: 12.5px !important;
-            font-weight: 600 !important;
-            line-height: 1.2 !important;
-            cursor: pointer !important;
-            white-space: nowrap !important;
-            flex-shrink: 0 !important;
-            outline: none !important;
-            box-shadow: none !important;
-            -webkit-tap-highlight-color: transparent;
-            transition: background-color 0.15s, transform 0.12s;
-        }
-        .kws-fold-btn:active {
-            transform: scale(0.96);
-        }
-        .kws-fold-btn.is-collapsed {
-            border-color: var(--kw-wi-accent) !important;
-            background: color-mix(in srgb, var(--kw-wi-accent) 20%, transparent) !important;
         }
     `;
     document.head.appendChild(style);
@@ -4680,68 +4486,7 @@ const expBtn = e.target.closest('.kwsearch-expand-btn[data-preview]');
         renderChatTags();
         syncChatFilterVis();
     }
-// 在「搜索」按钮左侧加入「收起 / 展开」按钮，一键折叠输入框至选项行
-    const glassEl = panel.querySelector('.kwsearch-glass') || panel;
-    const topChildOf = (el) => {
-        let cur = el;
-        while (cur && cur.parentElement && cur.parentElement !== glassEl) cur = cur.parentElement;
-        return (cur && cur.parentElement === glassEl) ? cur : null;
-    };
-    const searchBtn = glassEl.querySelector('.kws-go, .kws-search, .kwsearch-go, .kwsearch-run')
-        || Array.from(glassEl.querySelectorAll('button')).find(b => {
-            if (b.closest('.kwsearch-results, .kwsearch-tabs, .kwsearch-history, .kwsearch-chatfilter')) return false;
-            return b.textContent.replace(/\s+/g, '') === '搜索';
-        });
-    const inputBlock = topChildOf(input);
-    const optsBlock = topChildOf(glassEl.querySelector('.kwsearch-opts') || glassEl.querySelector('.kws-case'));
-    if (searchBtn && inputBlock && optsBlock) {
-        let actionRow = topChildOf(searchBtn);
-        if (!actionRow || actionRow === optsBlock || actionRow === inputBlock) {
-            actionRow = document.createElement('div');
-            actionRow.className = 'kwsearch-action-row';
-            optsBlock.parentElement.insertBefore(actionRow, optsBlock.nextSibling);
-            actionRow.appendChild(searchBtn);
-        } else {
-            actionRow.classList.add('kwsearch-action-row');
-        }
-        searchBtn.style.setProperty('margin-left', '0', 'important');
 
-        const kids = Array.from(glassEl.children);
-        const startIdx = kids.indexOf(inputBlock);
-        const endIdx = kids.indexOf(optsBlock);
-        const actionIdx = kids.indexOf(actionRow);
-        const lastToWrap = (actionIdx > endIdx) ? (actionIdx - 1) : endIdx;
-        if (startIdx >= 0 && lastToWrap >= startIdx) {
-            const foldBox = document.createElement('div');
-            foldBox.className = 'kwsearch-collapsible';
-            glassEl.insertBefore(foldBox, kids[startIdx]);
-            for (let i = startIdx; i <= lastToWrap; i++) {
-                if (kids[i] !== actionRow) foldBox.appendChild(kids[i]);
-            }
-
-            const CHEV_UP = '<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M2.5 7.5L6 4l3.5 3.5"/></svg>';
-            const CHEV_DOWN = '<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>';
-            const foldBtn = document.createElement('button');
-            foldBtn.type = 'button';
-            foldBtn.className = 'kws-fold-btn';
-            const setFolded = (folded) => {
-                foldBox.classList.toggle('is-collapsed', folded);
-                foldBtn.classList.toggle('is-collapsed', folded);
-                foldBtn.setAttribute('aria-expanded', String(!folded));
-                foldBtn.title = folded ? '展开搜索条件' : '折叠搜索条件';
-                foldBtn.innerHTML = folded
-                    ? `${CHEV_DOWN}<span>展开</span>`
-                    : `${CHEV_UP}<span>收起</span>`;
-            };
-            setFolded(false);
-            foldBtn.addEventListener('click', (e) => {
-                e.preventDefault();
-                setFolded(!foldBox.classList.contains('is-collapsed'));
-                foldBtn.blur();
-            });
-            actionRow.insertBefore(foldBtn, searchBtn);
-        }
-    }
  // 分类标签卡筛选（支持多选叠加 + 点击数字右侧灰色叉叉隐藏该分类）
  panel.querySelector('.kwsearch-tabs').addEventListener('click', (e) => {
      const present = panel._kwPresentCats || [];
